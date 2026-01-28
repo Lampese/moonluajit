@@ -1,0 +1,7 @@
+{
+  "name": "lampese/moonluajit",
+  "version": "0.0.1",
+  "readme": "README.mbt.md",
+  "preferred-target": "native",
+  "description": "A MoonBit LuaJIT-inspired Lua interpreter with AArch64 JIT support"
+}

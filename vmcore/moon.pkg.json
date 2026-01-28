@@ -1,0 +1,6 @@
+{
+  "import": [
+    "lampese/moonluajit/types",
+    "lampese/moonluajit/bytecode"
+  ]
+}

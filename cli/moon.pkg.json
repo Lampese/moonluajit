@@ -1,0 +1,10 @@
+{
+  "is_main": true,
+  "import": [
+    "lampese/moonluajit",
+    "lampese/moonluajit/jit",
+    "lampese/moonluajit/host",
+    "moonbitlang/core/abort",
+    "moonbitlang/core/env"
+  ]
+}

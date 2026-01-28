@@ -1,0 +1,6 @@
+{
+  "native-stub": [
+    "exec_mem.c",
+    "call_stub.c"
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "import": [
+    "lampese/moonluajit/lexer"
+  ]
+}

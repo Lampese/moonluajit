@@ -1,0 +1,13 @@
+{
+  "import": [
+    "lampese/moonluajit/types",
+    "lampese/moonluajit/bytecode",
+    "lampese/moonluajit/vmcore",
+    "lampese/moonluajit/host",
+    "lampese/moonluajit/jit",
+    "lampese/moonluajit/jit_ffi",
+    "moonbitlang/core/double",
+    "moonbitlang/core/strconv",
+    "moonbitlang/core/math"
+  ]
+}

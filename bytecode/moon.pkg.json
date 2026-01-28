@@ -1,0 +1,7 @@
+{
+  "import": [
+    "lampese/moonluajit/types",
+    "lampese/moonluajit/parser",
+    "lampese/moonluajit/lexer"
+  ]
+}
