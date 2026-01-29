@@ -193,11 +193,12 @@ pub fn emit_trace_loop(
   cmp_kind : Array[Int],
   cmp_left : Array[Int],
   cmp_right : Array[Int],
-  exit_pc : Int,
 ) -> CodeBuffer? {
   let instrs : Array[Int] = []
   let loop_start = instrs.length()
-  let exit_fixups : Array[(Int, Int)] = []
+  let exit_fixups : Array[(Int, Int, Int)] = []
+  let exit_jumps : Array[(Int, Int)] = []
+  let mut call_index = 0
 
   for ins in trace.ir {
     match ins.op {
@@ -265,7 +266,21 @@ pub fn emit_trace_loop(
         emit_u32(instrs, encode_fcmp_d(0, 1))
         let branch_index = instrs.length()
         emit_u32(instrs, 0)
-        exit_fixups.push((branch_index, kind))
+        exit_fixups.push((branch_index, kind, ins.b))
+      }
+      IROp::Exit | IROp::Call | IROp::CallVar => {
+        let branch_index = instrs.length()
+        emit_u32(instrs, 0)
+        let target = match ins.op {
+          IROp::Exit => ins.b
+          IROp::Call | IROp::CallVar => {
+            let idx = call_index
+            call_index = call_index + 1
+            -(idx + 1)
+          }
+          _ => ins.b
+        }
+        exit_jumps.push((branch_index, target))
       }
       _ => return None
     }
@@ -273,15 +288,44 @@ pub fn emit_trace_loop(
 
   let back_offset = loop_start * 4 - instrs.length() * 4
   emit_u32(instrs, encode_b_offset(back_offset))
-  let exit_label = instrs.length()
-  build_mov_imm64(instrs, 0, exit_pc.to_int64())
-  emit_u32(instrs, encode_ret())
+  let exit_labels : Map[Int, Int] = Map::new()
+  for item in exit_fixups {
+    let (_, _, target) = item
+    if !exit_labels.contains(target) {
+      exit_labels.set(target, instrs.length())
+      build_mov_imm64(instrs, 0, target.to_int64())
+      emit_u32(instrs, encode_ret())
+    }
+  }
+  for item in exit_jumps {
+    let (_, target) = item
+    if !exit_labels.contains(target) {
+      exit_labels.set(target, instrs.length())
+      build_mov_imm64(instrs, 0, target.to_int64())
+      emit_u32(instrs, encode_ret())
+    }
+  }
 
   for item in exit_fixups {
-    let (idx, kind) = item
-    let offset_bytes = exit_label * 4 - idx * 4
-    let cond = cond_for_cmp_false(kind)
-    instrs[idx] = encode_b_cond_offset(cond, offset_bytes)
+    let (idx, kind, target) = item
+    match exit_labels.get(target) {
+      Some(label) => {
+        let offset_bytes = label * 4 - idx * 4
+        let cond = cond_for_cmp_false(kind)
+        instrs[idx] = encode_b_cond_offset(cond, offset_bytes)
+      }
+      None => return None
+    }
+  }
+  for item in exit_jumps {
+    let (idx, target) = item
+    match exit_labels.get(target) {
+      Some(label) => {
+        let offset_bytes = label * 4 - idx * 4
+        instrs[idx] = encode_b_offset(offset_bytes)
+      }
+      None => return None
+    }
   }
 
   Some(write_code(instrs))

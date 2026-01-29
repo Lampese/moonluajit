@@ -1,7 +1,6 @@
 # MoonLuaJIT
 
-MoonBit Lua interpreter inspired by LuaJIT. This starts with a small Lua 5.1
-subset and a minimal AArch64 JIT path for constant returns.
+MoonBit Lua interpreter inspired by LuaJIT. This starts with a small Lua 5.1 subset and a minimal AArch64 JIT path for constant returns.
 
 ## Examples
 

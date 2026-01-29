@@ -316,30 +316,41 @@ fn call_function(
 }
 
 ///|
-fn try_fill_jit_regs(
+enum JitRegFillError {
+  OutOfRange(Int)
+  NonNumber(Int)
+} derive(Show)
+
+///|
+fn fill_jit_regs_with_reason(
   regs : Array[@types.Value],
   jit_regs : FixedArray[Double],
   read_regs : Array[Int],
-) -> Bool {
+) -> Result[Unit, JitRegFillError] {
   for reg in read_regs {
     if reg < 0 || reg >= regs.length() || reg >= jit_regs.length() {
-      return false
+      return Err(JitRegFillError::OutOfRange(reg))
     }
     match regs[reg] {
       @types.Value::Number(n) => jit_regs[reg] = n
-      _ => return false
+      @types.Value::String(_) =>
+        match coerce_number(regs[reg]) {
+          Some(n) => jit_regs[reg] = n
+          None => return Err(JitRegFillError::NonNumber(reg))
+        }
+      _ => return Err(JitRegFillError::NonNumber(reg))
     }
   }
-  true
+  Ok(())
 }
 
 ///|
 fn sync_jit_regs(
   regs : Array[@types.Value],
   jit_regs : FixedArray[Double],
-  used_regs : Array[Int],
+  write_regs : Array[Int],
 ) -> Unit {
-  for reg in used_regs {
+  for reg in write_regs {
     if reg >= 0 && reg < regs.length() && reg < jit_regs.length() {
       regs[reg] = @types.Value::Number(jit_regs[reg])
     }
@@ -348,8 +359,8 @@ fn sync_jit_regs(
 
 ///|
 priv enum TraceResult {
-  Return(@types.Value)
-  Exit(Int, Array[@types.Value])
+  Return(@types.Value, Array[@types.Value])
+  Exit(Int, Array[@types.Value], Array[@types.Value])
 }
 
 ///|
@@ -366,95 +377,342 @@ fn exec_trace(
   trace : @jit.Trace,
   chunk : @bytecode.Chunk,
   regs : Array[@types.Value],
+  runtime : Runtime,
+  reg_names : Array[ValueName?],
+  last_results : Array[@types.Value],
 ) -> TraceResult raise VmError {
   if trace.ir.length() == 0 {
-    return TraceResult::Exit(trace.start_pc, regs.copy())
+    return TraceResult::Exit(trace.start_pc, regs.copy(), last_results)
   }
+  let mut last_results = last_results
   let consts = chunk.consts
   while true {
     let mut idx = 0
     while idx < trace.ir.length() {
       let ins = trace.ir[idx]
       match ins.op {
-        @jit.IROp::LoadK => regs[ins.a] = consts[ins.b]
-        @jit.IROp::Move => regs[ins.a] = regs[ins.b]
+        @jit.IROp::LoadK => {
+          regs[ins.a] = consts[ins.b]
+          set_reg_name(chunk, reg_names, ins.a, None)
+        }
+        @jit.IROp::Move => {
+          regs[ins.a] = regs[ins.b]
+          move_reg_name(chunk, reg_names, ins.a, ins.b)
+        }
         @jit.IROp::Add => {
           let v = expect_number(regs[ins.b]) + expect_number(regs[ins.c])
           regs[ins.a] = @types.Value::Number(v)
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::Sub => {
           let v = expect_number(regs[ins.b]) - expect_number(regs[ins.c])
           regs[ins.a] = @types.Value::Number(v)
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::Mul => {
           let v = expect_number(regs[ins.b]) * expect_number(regs[ins.c])
           regs[ins.a] = @types.Value::Number(v)
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::Div => {
           let v = expect_number(regs[ins.b]) / expect_number(regs[ins.c])
           regs[ins.a] = @types.Value::Number(v)
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::Neg => {
           let v = -expect_number(regs[ins.b])
           regs[ins.a] = @types.Value::Number(v)
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::Not => {
           regs[ins.a] = @types.Value::Bool(!@types.Value::is_truthy(regs[ins.b]))
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
-        @jit.IROp::Eq => regs[ins.a] = @types.Value::Bool(raw_equal(regs[ins.b], regs[ins.c]))
-        @jit.IROp::Ne => regs[ins.a] = @types.Value::Bool(!raw_equal(regs[ins.b], regs[ins.c]))
+        @jit.IROp::Eq => {
+          regs[ins.a] = @types.Value::Bool(raw_equal(regs[ins.b], regs[ins.c]))
+          set_reg_name(chunk, reg_names, ins.a, None)
+        }
+        @jit.IROp::Ne => {
+          regs[ins.a] = @types.Value::Bool(!raw_equal(regs[ins.b], regs[ins.c]))
+          set_reg_name(chunk, reg_names, ins.a, None)
+        }
         @jit.IROp::Lt => {
           let res = expect_number(regs[ins.b]) < expect_number(regs[ins.c])
           regs[ins.a] = @types.Value::Bool(res)
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::Le => {
           let res = expect_number(regs[ins.b]) <= expect_number(regs[ins.c])
           regs[ins.a] = @types.Value::Bool(res)
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::Gt => {
           let res = expect_number(regs[ins.b]) > expect_number(regs[ins.c])
           regs[ins.a] = @types.Value::Bool(res)
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::Ge => {
           let res = expect_number(regs[ins.b]) >= expect_number(regs[ins.c])
           regs[ins.a] = @types.Value::Bool(res)
+          set_reg_name(chunk, reg_names, ins.a, None)
+        }
+        @jit.IROp::Call => {
+          let encoded = ins.d
+          let is_tail = encoded < 0
+          let arg_count = if encoded < 0 { -encoded - 1 } else { encoded }
+          let mut tail_lua = false
+          if is_tail {
+            match regs[ins.b] {
+              @types.Value::Function(func_ref) =>
+                match runtime.get_function(func_ref) {
+                  Some(FunctionKind::Lua(_)) => tail_lua = true
+                  _ => ()
+                }
+              _ => ()
+            }
+          }
+          if tail_lua {
+            runtime.mark_tail_call()
+          }
+          let args : Array[@types.Value] = []
+          for i in 0..<arg_count {
+            let idx = ins.c + i
+            if idx >= 0 && idx < regs.length() {
+              args.push(regs[idx])
+            }
+          }
+          let call_name = call_name_for_instr(chunk, reg_names, ins.b, ins.pc)
+          if tail_lua {
+            let is_main =
+              runtime.call_stack.length() > 0 &&
+              runtime.call_stack[runtime.call_stack.length() - 1].is_main
+            if !is_main {
+              raise VmError::TailCall(regs[ins.b], args, call_name)
+            }
+          }
+          let results = call_function_named(runtime, regs[ins.b], args, call_name)
+          last_results = results
+          if last_results.length() == 0 {
+            regs[ins.a] = @types.Value::Nil
+          } else {
+            regs[ins.a] = last_results[0]
+          }
+          set_reg_name(chunk, reg_names, ins.a, None)
+        }
+        @jit.IROp::CallVar => {
+          let encoded = ins.d
+          let is_tail = encoded < 0
+          let arg_count = if encoded < 0 { -encoded - 1 } else { encoded }
+          let mut tail_lua = false
+          if is_tail {
+            match regs[ins.b] {
+              @types.Value::Function(func_ref) =>
+                match runtime.get_function(func_ref) {
+                  Some(FunctionKind::Lua(_)) => tail_lua = true
+                  _ => ()
+                }
+              _ => ()
+            }
+          }
+          if tail_lua {
+            runtime.mark_tail_call()
+          }
+          let args : Array[@types.Value] = []
+          for i in 0..<arg_count {
+            let idx = ins.c + i
+            if idx >= 0 && idx < regs.length() {
+              args.push(regs[idx])
+            }
+          }
+          for value in last_results {
+            args.push(value)
+          }
+          let call_name = call_name_for_instr(chunk, reg_names, ins.b, ins.pc)
+          if tail_lua {
+            let is_main =
+              runtime.call_stack.length() > 0 &&
+              runtime.call_stack[runtime.call_stack.length() - 1].is_main
+            if !is_main {
+              raise VmError::TailCall(regs[ins.b], args, call_name)
+            }
+          }
+          let results = call_function_named(runtime, regs[ins.b], args, call_name)
+          last_results = results
+          if last_results.length() == 0 {
+            regs[ins.a] = @types.Value::Nil
+          } else {
+            regs[ins.a] = last_results[0]
+          }
+          set_reg_name(chunk, reg_names, ins.a, None)
         }
         @jit.IROp::GuardFalse => {
           if !@types.Value::is_truthy(regs[ins.a]) {
             regs[ins.a] = @types.Value::Nil
-            return TraceResult::Exit(ins.b, regs.copy())
+            return TraceResult::Exit(ins.b, regs.copy(), last_results)
           }
           regs[ins.a] = @types.Value::Nil
         }
-        @jit.IROp::Return => return TraceResult::Return(regs[ins.a])
+        @jit.IROp::Exit => return TraceResult::Exit(ins.b, regs.copy(), last_results)
+        @jit.IROp::Return => return TraceResult::Return(regs[ins.a], last_results)
       }
       idx = idx + 1
     }
   } else {
-    TraceResult::Exit(trace.start_pc, regs.copy())
+    TraceResult::Exit(trace.start_pc, regs.copy(), last_results)
   }
 }
 
 ///|
-fn try_exec_compiled_trace(
+fn exec_compiled_call(
+  compiled : @jit.CompiledTrace,
+  call_index : Int,
+  chunk : @bytecode.Chunk,
+  regs : Array[@types.Value],
+  runtime : Runtime,
+  reg_names : Array[ValueName?],
+  last_results : Array[@types.Value],
+) -> (Int, Array[@types.Value]) raise VmError {
+  if call_index < 0 || call_index >= compiled.call_sites.length() {
+    raise VmError::RuntimeError("compiled call site out of range")
+  }
+  let site = compiled.call_sites[call_index]
+  let func_value = match resolve_call_value(site.func_reg, site.move_fixups, regs) {
+    Some(value) => value
+    None => @types.Value::Nil
+  }
+  let mut tail_lua = false
+  if site.is_tail {
+    match func_value {
+      @types.Value::Function(func_ref) =>
+        match runtime.get_function(func_ref) {
+          Some(FunctionKind::Lua(_)) => tail_lua = true
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  if tail_lua {
+    runtime.mark_tail_call()
+  }
+  let args : Array[@types.Value] = []
+  for i in 0..<site.arg_count {
+    let idx = site.arg_start + i
+    match resolve_call_value(idx, site.move_fixups, regs) {
+      Some(value) => args.push(value)
+      None => ()
+    }
+  }
+  if site.is_vararg {
+    for value in last_results {
+      args.push(value)
+    }
+  }
+  let call_name = call_name_for_instr(chunk, reg_names, site.func_reg, site.pc)
+  if tail_lua {
+    let is_main =
+      runtime.call_stack.length() > 0 &&
+      runtime.call_stack[runtime.call_stack.length() - 1].is_main
+    if !is_main {
+      raise VmError::TailCall(func_value, args, call_name)
+    }
+  }
+  let results = call_function_named(runtime, func_value, args, call_name)
+  let last_results = results
+  if last_results.length() == 0 {
+    regs[site.dst] = @types.Value::Nil
+  } else {
+    regs[site.dst] = last_results[0]
+  }
+  set_reg_name(chunk, reg_names, site.dst, None)
+  apply_fixups(site.resume_fixups, regs, site.dst)
+  (site.pc + 1, last_results)
+}
+
+///|
+fn resolve_call_value(
+  reg : Int,
+  fixups : Array[@jit.MoveFixup],
+  regs : Array[@types.Value],
+) -> @types.Value? {
+  let mut src = reg
+  for fixup in fixups {
+    if fixup.dst == reg {
+      src = fixup.src
+      break
+    }
+  }
+  if src >= 0 && src < regs.length() {
+    Some(regs[src])
+  } else {
+    None
+  }
+}
+
+///|
+fn apply_fixups(
+  fixups : Array[@jit.MoveFixup],
+  regs : Array[@types.Value],
+  skip_reg : Int,
+) -> Unit {
+  for fixup in fixups {
+    if fixup.dst == skip_reg {
+      continue
+    }
+    let dst = fixup.dst
+    let src = fixup.src
+    if src >= 0 && src < regs.length() && dst >= 0 && dst < regs.length() {
+      regs[dst] = regs[src]
+    }
+  }
+}
+
+///|
+fn jit_allowed(runtime : Runtime) -> Bool {
+  match runtime.current_coroutine {
+    Some(table) => {
+      match runtime.coroutines.get(table.id()) {
+        Some(state) =>
+          match state.hook_value {
+            None => true
+            Some(_) => state.hook_mask == "" && state.hook_count <= 0
+          }
+        None =>
+          match runtime.hook_value {
+            None => true
+            Some(_) => runtime.hook_mask == "" && runtime.hook_count <= 0
+          }
+      }
+    }
+    None =>
+      match runtime.hook_value {
+        None => true
+        Some(_) => runtime.hook_mask == "" && runtime.hook_count <= 0
+      }
+  }
+}
+
+///|
+fn try_exec_compiled_trace_with_reason(
   compiled : @jit.CompiledTrace,
   regs : Array[@types.Value],
   code_len : Int,
-) -> Int? raise VmError {
+) -> Result[Int, JitRegFillError] raise VmError {
   if compiled.reg_len <= 0 || compiled.reg_len > regs.length() {
-    return None
+    return Err(JitRegFillError::OutOfRange(compiled.reg_len))
   }
   let jit_regs = FixedArray::make(compiled.reg_len, 0.0)
-  if !try_fill_jit_regs(regs, jit_regs, compiled.read_regs) {
-    return None
+  match fill_jit_regs_with_reason(regs, jit_regs, compiled.read_regs) {
+    Ok(_) => ()
+    Err(err) => return Err(err)
   }
   let exit_pc_i64 = @jit_ffi.c_call_trace_regs(compiled.code_ptr, jit_regs)
   let exit_pc = exit_pc_i64.to_int()
-  if exit_pc < 0 || exit_pc > code_len {
+  if exit_pc > code_len {
     raise VmError::RuntimeError("trace exit pc out of range")
   }
-  sync_jit_regs(regs, jit_regs, compiled.used_regs)
-  Some(exit_pc)
+  sync_jit_regs(regs, jit_regs, compiled.write_regs)
+  apply_fixups(compiled.move_fixups, regs, -1)
+  Ok(exit_pc)
 }
 ///|
 ///|
@@ -599,50 +857,88 @@ fn exec_state_internal(
     let mut jit_handled = false
     match engine {
       Some(jit_engine) => {
-        match @jit.JitEngine::get_compiled(jit_engine, chunk.id, pc) {
-          Some(compiled) => {
-            match try_exec_compiled_trace(compiled, regs, code.length()) {
-              Some(exit_pc) => {
-                @jit.JitEngine::record_compiled_exec(jit_engine, chunk.id, pc)
-                jit_handled = true
-                pc = exit_pc
-                continue
+        if jit_allowed(runtime) {
+          match @jit.JitEngine::get_compiled(jit_engine, chunk.id, pc) {
+            Some(compiled) => {
+              match try_exec_compiled_trace_with_reason(compiled, regs, code.length()) {
+                Ok(exit_pc) => {
+                  @jit.JitEngine::record_compiled_exec(jit_engine, chunk.id, pc)
+                  if exit_pc < 0 {
+                    let call_index = -exit_pc - 1
+                    let (next_pc, next_results) =
+                      exec_compiled_call(
+                        compiled,
+                        call_index,
+                        chunk,
+                        regs,
+                        runtime,
+                        reg_names,
+                        last_results,
+                      )
+                    last_results = next_results
+                    jit_handled = true
+                    pc = next_pc
+                    continue
+                  } else {
+                    jit_handled = true
+                    pc = exit_pc
+                    continue
+                  }
+                }
+                Err(err) => {
+                  @jit.JitEngine::record_compiled_bail(jit_engine, chunk.id, pc)
+                  let (label, reg) = match err {
+                    JitRegFillError::OutOfRange(reg) => ("out_of_range", reg)
+                    JitRegFillError::NonNumber(reg) => ("non_number", reg)
+                  }
+                  let name_text = match reg_name_for_reg(chunk, reg_names, reg) {
+                    Some(name) => " name=" + name.to_string()
+                    None => ""
+                  }
+                  let value = if reg >= 0 && reg < regs.length() { regs[reg] } else { @types.Value::Nil }
+                  let sample = "reg=" + reg.to_string() + " type=" + value.type_name() + name_text
+                  @jit.JitEngine::record_compiled_bail_reason(jit_engine, label)
+                  @jit.JitEngine::record_compiled_bail_sample(jit_engine, label + ":" + sample)
+                }
               }
-              None => @jit.JitEngine::record_compiled_bail(jit_engine, chunk.id, pc)
             }
+            None => ()
           }
-          None => ()
-        }
-        match @jit.JitEngine::get_trace(jit_engine, chunk.id, pc) {
-          Some(trace) => {
-            @jit.JitEngine::record_trace_exec(jit_engine, chunk.id, pc)
-            jit_handled = true
-            match exec_trace(trace, state.chunk, regs) {
-              TraceResult::Return(value) => {
-                @jit.JitEngine::record_trace_return(jit_engine, chunk.id, pc)
-                return [value]
-              }
-              TraceResult::Exit(exit_pc, snapshot) => {
-                @jit.JitEngine::record_trace_exit(jit_engine, chunk.id, pc)
-                if exit_pc < 0 || exit_pc > code.length() {
-                  raise VmError::RuntimeError("trace exit pc out of range")
+          match @jit.JitEngine::get_trace(jit_engine, chunk.id, pc) {
+            Some(trace) => {
+              @jit.JitEngine::record_trace_exec(jit_engine, chunk.id, pc)
+              jit_handled = true
+              match exec_trace(trace, state.chunk, regs, runtime, reg_names, last_results) {
+                TraceResult::Return(value, results) => {
+                  last_results = results
+                  @jit.JitEngine::record_trace_return(jit_engine, chunk.id, pc)
+                  return [value]
                 }
-                let limit = if snapshot.length() < regs.length() {
-                  snapshot.length()
-                } else {
-                  regs.length()
+                TraceResult::Exit(exit_pc, snapshot, results) => {
+                  last_results = results
+                  @jit.JitEngine::record_trace_exit(jit_engine, chunk.id, pc)
+                  if exit_pc < 0 || exit_pc > code.length() {
+                    raise VmError::RuntimeError("trace exit pc out of range")
+                  }
+                  let limit = if snapshot.length() < regs.length() {
+                    snapshot.length()
+                  } else {
+                    regs.length()
+                  }
+                  for i in 0..<limit {
+                    regs[i] = snapshot[i]
+                  }
+                  pc = exit_pc
+                  continue
                 }
-                for i in 0..<limit {
-                  regs[i] = snapshot[i]
-                }
-                pc = exit_pc
-                continue
               }
             }
+            None => ()
           }
-          None => ()
-        }
-        if !jit_handled {
+          if !jit_handled {
+            @jit.JitEngine::record_interp_fallback(jit_engine, chunk.id, pc)
+          }
+        } else {
           @jit.JitEngine::record_interp_fallback(jit_engine, chunk.id, pc)
         }
       }
@@ -1094,7 +1390,10 @@ fn exec_state_internal(
         let target = pc + offset
         if offset < 0 {
           match engine {
-            Some(jit_engine) => @jit.record_backedge(jit_engine, state.chunk, target)
+            Some(jit_engine) =>
+              if jit_allowed(runtime) {
+                @jit.record_backedge(jit_engine, state.chunk, target, regs)
+              }
             None => ()
           }
           runtime.reset_hook_last_line()

@@ -15,7 +15,10 @@ pub enum IROp {
   Le
   Gt
   Ge
+  Call
+  CallVar
   GuardFalse
+  Exit
   Return
 }
 
@@ -25,4 +28,6 @@ pub struct IRIns {
   a : Int
   b : Int
   c : Int
+  d : Int
+  pc : Int
 }
